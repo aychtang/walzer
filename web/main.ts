@@ -38,6 +38,7 @@ import {
 } from "../src/ui/source-edit.ts";
 import { TapeTransport } from "../src/ui/transport.ts";
 import { examples, exampleById, modelName, songs } from "../src/ui/examples.ts";
+import { SongRoute } from "../src/ui/song-route.ts";
 import { IntensitySlider } from "../src/ui/intensity.ts";
 import { edgeBlur, scrollBlur } from "../src/ui/blur.ts";
 import { SandboxedCompiler } from "./sandbox.ts";
@@ -62,6 +63,7 @@ const mac = /Mac|iPhone|iPad/.test(navigator.platform);
 const mod = mac ? "⌘" : "Ctrl";
 const escapeHtml = (text: string) =>
   text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const route = new SongRoute(examples);
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
@@ -113,7 +115,7 @@ app.innerHTML = `
             `<li class="song" style="--example:${song.color}"><button class="song-head" data-song="${song.id}" aria-label="${escapeHtml(`${song.title}, a random version`)}" title="Open a random version"><strong>${escapeHtml(song.title)}</strong><span class="example-kind">${escapeHtml(song.kind)}</span></button><span class="versions" role="group" aria-label="${escapeHtml(song.title)} versions">${song.versions
               .map(
                 (e) =>
-                  `<button class="version" data-example="${e.id}" aria-pressed="false" aria-label="${escapeHtml(`${song.title} by ${modelName(e.model)}`)}">${escapeHtml(modelName(e.model))}</button>`,
+                  `<a class="version" href="${route.format(e.id)}" data-example="${e.id}" aria-label="${escapeHtml(`${song.title} by ${modelName(e.model)}`)}">${escapeHtml(modelName(e.model))}</a>`,
               )
               .join("")}</span></li>`,
         )
@@ -1302,13 +1304,16 @@ async function choose(id: string) {
   setDirty(drafts.has(id));
   $("filename").textContent = `${id}.music.js`;
   $("library-title").textContent = example.title;
-  document
-    .querySelectorAll<HTMLButtonElement>("[data-example]")
-    .forEach((button) => {
-      const selected = button.dataset.example === id;
-      button.classList.toggle("selected", selected);
-      button.setAttribute("aria-pressed", String(selected));
-    });
+  document.title = `${example.title} — Walzer`;
+  document.querySelectorAll<HTMLElement>("[data-example]").forEach((button) => {
+    const selected = button.dataset.example === id;
+    button.classList.toggle("selected", selected);
+    if (selected) {
+      button.setAttribute("aria-current", "true");
+    } else {
+      button.removeAttribute("aria-current");
+    }
+  });
   document
     .querySelectorAll(".song")
     .forEach((row) =>
@@ -1337,7 +1342,7 @@ const library = $<HTMLDialogElement>("library");
 function openLibrary() {
   if (library.open) return;
   library.showModal();
-  library.querySelector<HTMLButtonElement>(".version.selected")?.focus();
+  library.querySelector<HTMLElement>(".version.selected")?.focus();
 }
 $("open-library").onclick = openLibrary;
 $("close-library").onclick = () => library.close();
@@ -1353,25 +1358,37 @@ $("close-credits").onclick = () => credits.close();
 credits.addEventListener("click", (e) => {
   if (e.target === credits) credits.close();
 });
+function openExample(id: string) {
+  void choose(id);
+  route.navigate(id);
+}
 /** The song's name opens one of its versions at random, another one than is open. */
 function chooseSong(id: string) {
   const versions = songs.find((s) => s.id === id)?.versions ?? [];
   const others = versions.filter((e) => e.id !== currentExample);
   const pool = others.length ? others : versions;
   const pick = pool[Math.floor(Math.random() * pool.length)];
-  if (pick) void choose(pick.id);
+  if (pick) openExample(pick.id);
 }
 /** Arrow keys move through the songs and versions: left and right in reading
  * order, up and down to the same column in the song above or below. */
 const versionGrid = [...document.querySelectorAll(".song")].map((row) => [
-  ...row.querySelectorAll<HTMLButtonElement>("[data-song], [data-example]"),
+  ...row.querySelectorAll<HTMLElement>("[data-song], [data-example]"),
 ]);
 const libraryButtons = versionGrid.flat();
 libraryButtons.forEach((button, i) => {
-  button.onclick = () => {
+  button.onclick = (e) => {
+    // Allow Cmd/Ctrl/middle-click on version links to open the deeplink in a new tab.
+    if (
+      button.dataset.example &&
+      (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)
+    ) {
+      return;
+    }
+    e.preventDefault();
     library.close();
     if (button.dataset.song) chooseSong(button.dataset.song);
-    else void choose(button.dataset.example!);
+    else if (button.dataset.example) openExample(button.dataset.example);
   };
   button.onkeydown = (e) => {
     const across = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
@@ -1607,7 +1624,11 @@ $<HTMLButtonElement>("export-wav").onclick = () =>
     );
   });
 
+const unwatchRoute = route.watch((id) => {
+  if (id !== currentExample) void choose(id);
+});
 window.addEventListener("beforeunload", () => {
+  unwatchRoute();
   arrangement.dispose();
   player?.dispose();
   for (const cancel of Object.values(cancels)) cancel?.();
@@ -1615,5 +1636,5 @@ window.addEventListener("beforeunload", () => {
 });
 setPlayButton("idle");
 intensityInput.dispatchEvent(new Event("input"));
-if (examples.length) void choose(currentExample);
+if (examples.length) void choose(route.read() ?? currentExample);
 else status("No examples found in examples/*.music.js.", "error");
